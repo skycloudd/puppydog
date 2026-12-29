@@ -1,14 +1,10 @@
-use shakmaty::{ByRole, Chess, KnownOutcome, Position as _};
+use shakmaty::{ByRole, Chess, Position as _};
 
 pub type Eval = i16;
 
 #[must_use]
-pub fn evaluate(position: &Chess, ply: u8) -> Eval {
-    match position.outcome() {
-        shakmaty::Outcome::Known(KnownOutcome::Decisive { .. }) => -EVAL_INFINITY + Eval::from(ply),
-        shakmaty::Outcome::Known(KnownOutcome::Draw) => 0,
-        shakmaty::Outcome::Unknown => material_count(position),
-    }
+pub fn evaluate(position: &Chess) -> Eval {
+    material_count(position)
 }
 
 fn material_count(position: &Chess) -> Eval {

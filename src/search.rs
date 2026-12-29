@@ -265,7 +265,7 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
 
     refs.search_state.nodes += 1;
 
-    let mut best_value = evaluate(refs.position, refs.search_state.ply);
+    let mut best_value = evaluate(refs.position);
 
     if best_value >= beta {
         return beta;
