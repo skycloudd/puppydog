@@ -5,7 +5,9 @@ use crate::{
 };
 use core::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
-use shakmaty::{Chess, Color, KnownOutcome, Move, Position as _};
+use shakmaty::{
+    Chess, Color, EnPassantMode, KnownOutcome, Move, Outcome, Position as _, zobrist::Zobrist64,
+};
 use std::{
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -44,7 +46,12 @@ impl Search {
         Self::default()
     }
 
-    pub fn init(&mut self, report_tx: Sender<EngineReport>, position: Arc<Mutex<Chess>>) {
+    pub fn init(
+        &mut self,
+        report_tx: Sender<EngineReport>,
+        position: Arc<Mutex<Chess>>,
+        history: Arc<Mutex<History>>,
+    ) {
         let (control_tx, control_rx) = crossbeam_channel::unbounded();
 
         let handle = std::thread::spawn(move || {
@@ -72,6 +79,7 @@ impl Search {
                         report_tx: &report_tx,
                         search_mode: &search_mode.unwrap(),
                         search_state: &mut SearchState::default(),
+                        history: &mut history.lock().unwrap(),
                     };
 
                     let (best_move, terminate) = iterative_deepening(&mut refs);
@@ -224,7 +232,9 @@ fn negamax(
 
         let mut node_pv = Vec::new();
 
-        let eval_score = if refs.position.outcome().is_draw() {
+        let eval_score = if refs.position.outcome().is_draw()
+            || refs.history.is_threefold_repetition(refs.position)
+        {
             0
         } else {
             -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha)
@@ -246,16 +256,16 @@ fn negamax(
     }
 
     match refs.position.outcome() {
-        shakmaty::Outcome::Known(KnownOutcome::Decisive { .. }) => {
+        Outcome::Known(KnownOutcome::Decisive { .. }) => {
             -EVAL_INFINITY + Eval::from(refs.search_state.ply)
         }
-        shakmaty::Outcome::Known(KnownOutcome::Draw) => 0,
-        shakmaty::Outcome::Unknown => alpha,
+        Outcome::Known(KnownOutcome::Draw) => 0,
+        Outcome::Unknown => alpha,
     }
 }
 
 fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: Eval) -> Eval {
-    if refs.search_state.nodes.is_multiple_of(0x2000) {
+    if refs.search_state.nodes.is_multiple_of(0xffff) {
         check_terminate(refs);
     }
 
@@ -313,6 +323,8 @@ fn make_move(refs: &mut SearchRefs, legal: Move) -> Chess {
 
     refs.search_state.ply += 1;
 
+    refs.history.add_position(refs.position);
+
     if refs.search_state.ply > refs.search_state.seldepth {
         refs.search_state.seldepth = refs.search_state.ply;
     }
@@ -320,8 +332,10 @@ fn make_move(refs: &mut SearchRefs, legal: Move) -> Chess {
     old_pos
 }
 
-const fn unmake_move(refs: &mut SearchRefs, old_pos: Chess) {
+fn unmake_move(refs: &mut SearchRefs, old_pos: Chess) {
     refs.search_state.ply -= 1;
+
+    refs.history.remove_position();
 
     *refs.position = old_pos;
 }
@@ -362,6 +376,42 @@ struct SearchRefs<'a> {
     report_tx: &'a Sender<EngineReport>,
     search_mode: &'a SearchMode,
     search_state: &'a mut SearchState,
+    history: &'a mut History,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    positions: Vec<HistoryEntry>,
+}
+
+impl History {
+    pub fn add_position(&mut self, position: &Chess) {
+        let hash = position.zobrist_hash(EnPassantMode::Legal);
+
+        self.positions.push(HistoryEntry { hash });
+    }
+
+    pub fn remove_position(&mut self) {
+        self.positions.pop();
+    }
+
+    pub fn is_threefold_repetition(&self, position: &Chess) -> bool {
+        let hash = position.zobrist_hash(EnPassantMode::Legal);
+
+        self.positions
+            .iter()
+            .rev()
+            .take(position.halfmoves() as usize + 1)
+            .step_by(2)
+            .filter(|p| p.hash == hash)
+            .count()
+            >= 2
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryEntry {
+    hash: Zobrist64,
 }
 
 #[derive(Debug)]

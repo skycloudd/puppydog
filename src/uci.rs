@@ -1,10 +1,11 @@
 use crate::{
     EngineReport,
     evaluate::{EVAL_INFINITY, Eval},
+    search::History,
 };
 use core::{error::Error, str::FromStr, time::Duration};
 use crossbeam_channel::Sender;
-use shakmaty::{CastlingMode, Chess, Move, Position, Setup, fen::Fen};
+use shakmaty::{CastlingMode, Chess, Move, Position, Setup, fen::Fen, uci::UciMove};
 use std::thread::JoinHandle;
 use vampirc_uci::{UciInfoAttribute, UciMessage, UciTimeControl};
 
@@ -30,7 +31,7 @@ pub enum UciToEngine {
     Debug(bool),
     IsReady,
     Register,
-    Position(Chess),
+    Position(Chess, History),
     SetOption { name: String, value: Option<String> },
     UciNewGame,
     Stop,
@@ -125,22 +126,22 @@ impl Uci {
                 let setup = if startpos {
                     Ok(Setup::initial())
                 } else {
-                    Fen::from_str(fen.ok_or("no fen provided")?.as_str())
-                        .map(shakmaty::fen::Fen::into_setup)
+                    Fen::from_str(fen.ok_or("no fen provided")?.as_str()).map(Fen::into_setup)
                 }?;
 
                 let mut position: Chess = setup.position(CastlingMode::Standard).unwrap();
+                let mut history = History::default();
 
                 for mv in moves {
-                    let parsed_move =
-                        shakmaty::uci::UciMove::from_ascii(mv.to_string().as_bytes())?
-                            .to_move(&position)
-                            .unwrap();
+                    let parsed_move = UciMove::from_ascii(mv.to_string().as_bytes())?
+                        .to_move(&position)
+                        .unwrap();
 
                     position = position.play(parsed_move).map_err(|err| err.to_string())?;
+                    history.add_position(&position);
                 }
 
-                Ok(UciToEngine::Position(position))
+                Ok(UciToEngine::Position(position, history))
             }
 
             UciMessage::SetOption { name, value } => Ok(UciToEngine::SetOption { name, value }),

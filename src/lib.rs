@@ -1,3 +1,4 @@
+use crate::search::History;
 use search::{EngineToSearch, Search, SearchMode, SearchToEngine};
 use shakmaty::Chess;
 use std::sync::{Arc, Mutex};
@@ -35,10 +36,12 @@ impl Engine {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
 
         let position = Arc::new(Mutex::new(Chess::new()));
+        let history = Arc::new(Mutex::new(History::default()));
 
         self.uci.init(report_tx.clone());
 
-        self.search.init(report_tx, Arc::clone(&position));
+        self.search
+            .init(report_tx, Arc::clone(&position), Arc::clone(&history));
 
         while !self.quit {
             match report_rx.recv().unwrap() {
@@ -49,8 +52,9 @@ impl Engine {
                     UciToEngine::Register => {
                         eprintln!("warning: register not supported");
                     }
-                    UciToEngine::Position(new_position) => {
+                    UciToEngine::Position(new_position, new_history) => {
                         *position.lock().unwrap() = new_position;
+                        *history.lock().unwrap() = new_history;
                     }
                     UciToEngine::SetOption { name: _, value: _ } => {}
                     UciToEngine::UciNewGame => {
