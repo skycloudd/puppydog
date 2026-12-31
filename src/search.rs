@@ -86,13 +86,8 @@ impl Search {
 
                     let (best_move, terminate) = iterative_deepening(&mut refs);
 
-                    if let Some(best_move) = best_move {
-                        let report = SearchToEngine::BestMove(best_move);
-
-                        report_tx.send(EngineReport::Search(report)).unwrap();
-                    } else {
-                        eprintln!("warning: no move found in time");
-                    }
+                    let report = SearchToEngine::BestMove(best_move);
+                    report_tx.send(EngineReport::Search(report)).unwrap();
 
                     if let Some(terminate) = terminate {
                         match terminate {
@@ -120,7 +115,7 @@ impl Search {
     }
 }
 
-fn iterative_deepening(refs: &mut SearchRefs) -> (Option<Move>, Option<SearchTerminate>) {
+fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>) {
     let mut best_move = None;
     let mut root_pv = Vec::new();
     let mut depth = 1;
@@ -150,7 +145,7 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Option<Move>, Option<SearchTer
         refs.search_state.allocated_time = time_slice;
     }
 
-    refs.transposition_table.clear();
+    // refs.transposition_table.clear();
 
     refs.search_state.start_time = Some(Instant::now());
 
@@ -189,19 +184,20 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Option<Move>, Option<SearchTer
         let is_time_up = match refs.search_mode.time_restriction {
             Some(TimeRestriction::GameTime(_)) => {
                 refs.search_state.start_time.unwrap().elapsed()
-                    >= refs.search_state.allocated_time.mul_f32(0.7)
+                    >= refs.search_state.allocated_time.mul_f32(0.6)
             }
             _ => false,
         };
-
-        check_terminate(refs);
 
         if is_time_up || refs.search_state.terminate.is_some() {
             stop = true;
         }
     }
 
-    (best_move, refs.search_state.terminate)
+    (
+        best_move.unwrap_or_else(|| *refs.position.legal_moves().first().unwrap()),
+        refs.search_state.terminate,
+    )
 }
 
 fn negamax(
@@ -213,7 +209,7 @@ fn negamax(
 ) -> Eval {
     debug_assert!(alpha < beta);
 
-    if refs.search_state.nodes.is_multiple_of(0xffff) {
+    if refs.search_state.nodes.is_multiple_of(0x2000) {
         check_terminate(refs);
     }
 
@@ -322,7 +318,7 @@ fn negamax(
 }
 
 fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: Eval) -> Eval {
-    if refs.search_state.nodes.is_multiple_of(0xffff) {
+    if refs.search_state.nodes.is_multiple_of(0x2000) {
         check_terminate(refs);
     }
 

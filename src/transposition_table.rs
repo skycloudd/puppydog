@@ -141,18 +141,20 @@ impl Entry {
         let mut value = None;
 
         if self.depth >= depth {
+            let tt_score = score_seen_from_root(self.score, ply);
+
             match self.flag.unwrap() {
                 Flag::Exact => {
-                    value = Some(score_seen_from_root(self.score, ply));
+                    value = Some(tt_score);
                 }
                 Flag::Alpha => {
                     if self.score <= alpha {
-                        value = Some(alpha);
+                        value = Some(tt_score);
                     }
                 }
                 Flag::Beta => {
                     if self.score >= beta {
-                        value = Some(beta);
+                        value = Some(tt_score);
                     }
                 }
             }

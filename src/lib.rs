@@ -60,6 +60,8 @@ impl Engine {
                     UciToEngine::SetOption { name: _, value: _ } => {}
                     UciToEngine::UciNewGame => {
                         *position.lock().unwrap() = Chess::new();
+                        *history.lock().unwrap() = History::default();
+                        transposition_table.lock().unwrap().clear();
                     }
                     UciToEngine::Stop => self.search.send(EngineToSearch::Stop),
                     UciToEngine::PonderHit => {
