@@ -119,7 +119,6 @@ pub fn evaluate(position: &Chess) -> Eval {
     }
 }
 
-#[inline]
 fn pawns_in_front_adjacent_files(square: Square, piece_colour: Color) -> Bitboard {
     let file = square.file();
 
@@ -138,8 +137,7 @@ fn pawns_in_front_adjacent_files(square: Square, piece_colour: Color) -> Bitboar
     })
 }
 
-#[inline]
-const fn piece_square(piece: Piece, square: Square) -> (Eval, Eval) {
+fn piece_square(piece: Piece, square: Square) -> (Eval, Eval) {
     let square_idx = match piece.color {
         Color::White => square.flip_vertical() as usize,
         Color::Black => square as usize,

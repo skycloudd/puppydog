@@ -21,6 +21,7 @@ pub enum EngineToUci {
         cp: Eval,
         nodes: u64,
         nps: u64,
+        hashfull: u16,
         pv: Vec<Move>,
     },
 }
@@ -37,11 +38,22 @@ pub enum UciToEngine {
     Stop,
     PonderHit,
     Quit,
-    GoInfinite,
-    GoMoveTime(Duration),
-    GoGameTime(GameTime),
-    GoDepth(u8),
+    Go(Option<TimeRestriction>, SearchRestrictions),
     Error(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TimeRestriction {
+    Ponder,
+    Infinite,
+    MoveTime(Duration),
+    GameTime(GameTime),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SearchRestrictions {
+    pub depth: Option<u8>,
+    pub nodes: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -157,39 +169,37 @@ impl Uci {
             UciMessage::Go {
                 time_control,
                 search_control,
-            } => time_control.map_or_else(
-                || {
-                    search_control.map_or_else(
-                        || unreachable!(),
-                        |search_control| {
-                            search_control.depth.map_or_else(
-                                || Err(format!("{search_control:?} not supported").into()),
-                                |depth| Ok(UciToEngine::GoDepth(depth)),
-                            )
-                        },
-                    )
-                },
-                |time_control| match time_control {
-                    UciTimeControl::Ponder => Err("ponder not supported".into()),
-                    UciTimeControl::Infinite => Ok(UciToEngine::GoInfinite),
+            } => {
+                let search_restrictions = search_control
+                    .map(|search_control| SearchRestrictions {
+                        depth: search_control.depth,
+                        nodes: search_control.nodes,
+                    })
+                    .unwrap_or_default();
+
+                let time_restriction = time_control.map(|time_control| match time_control {
+                    UciTimeControl::Ponder => TimeRestriction::Ponder,
+                    UciTimeControl::Infinite => TimeRestriction::Infinite,
                     UciTimeControl::TimeLeft {
                         white_time,
                         black_time,
                         white_increment,
                         black_increment,
                         moves_to_go,
-                    } => Ok(UciToEngine::GoGameTime(GameTime {
+                    } => TimeRestriction::GameTime(GameTime {
                         white_time: white_time.unwrap().to_std().unwrap(),
                         black_time: black_time.unwrap().to_std().unwrap(),
-                        white_increment: white_increment.unwrap().to_std().unwrap(),
-                        black_increment: black_increment.unwrap().to_std().unwrap(),
+                        white_increment: white_increment.unwrap_or_default().to_std().unwrap(),
+                        black_increment: black_increment.unwrap_or_default().to_std().unwrap(),
                         moves_to_go,
-                    })),
-                    UciTimeControl::MoveTime(movetime) => {
-                        Ok(UciToEngine::GoMoveTime(movetime.to_std().unwrap()))
+                    }),
+                    UciTimeControl::MoveTime(time_delta) => {
+                        TimeRestriction::MoveTime(time_delta.to_std().unwrap())
                     }
-                },
-            ),
+                });
+
+                Ok(UciToEngine::Go(time_restriction, search_restrictions))
+            }
 
             UciMessage::Unknown(_text, maybe_error) => Err(maybe_error
                 .map_or_else(|| "unknown command".into(), |err| err.to_string())
@@ -234,6 +244,7 @@ impl Uci {
                         cp,
                         nodes,
                         nps,
+                        hashfull,
                         pv,
                     } => {
                         let score = if cp.abs() > EVAL_INFINITY - 256 {
@@ -258,6 +269,7 @@ impl Uci {
                                 score,
                                 UciInfoAttribute::Nodes(nodes),
                                 UciInfoAttribute::Nps(nps),
+                                UciInfoAttribute::HashFull(hashfull),
                             ]),
                             if pv.is_empty() {
                                 String::new()

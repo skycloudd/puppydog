@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+assert_size = "0.2.0"
 crossbeam-channel = "0.5.17"
+pdqsort = "1.0.3"
 shakmaty = "0.31.0"
 vampirc-uci = "0.11.1"
 
@@ -18,8 +20,6 @@ mimalloc = "3.7.3"
 alloc_instead_of_core = "warn"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
-nursery = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
 std_instead_of_core = "warn"
 
 [lints.rust]

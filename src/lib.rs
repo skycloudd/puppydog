@@ -1,4 +1,4 @@
-use crate::search::History;
+use crate::{search::History, transposition_table::TranspositionTable};
 use search::{EngineToSearch, Search, SearchMode, SearchToEngine};
 use shakmaty::Chess;
 use std::sync::{Arc, Mutex};
@@ -6,6 +6,7 @@ use uci::{EngineToUci, Uci, UciToEngine};
 
 mod evaluate;
 mod search;
+mod transposition_table;
 mod uci;
 
 #[derive(Debug)]
@@ -27,21 +28,21 @@ impl Engine {
         }
     }
 
-    #[allow(
-        clippy::missing_errors_doc,
-        clippy::missing_panics_doc,
-        clippy::too_many_lines
-    )]
     pub fn main_loop(&mut self) {
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
 
         let position = Arc::new(Mutex::new(Chess::new()));
         let history = Arc::new(Mutex::new(History::default()));
+        let transposition_table = Arc::new(Mutex::new(TranspositionTable::new(16)));
 
         self.uci.init(report_tx.clone());
 
-        self.search
-            .init(report_tx, Arc::clone(&position), Arc::clone(&history));
+        self.search.init(
+            report_tx,
+            Arc::clone(&position),
+            Arc::clone(&history),
+            Arc::clone(&transposition_table),
+        );
 
         while !self.quit {
             match report_rx.recv().unwrap() {
@@ -65,18 +66,12 @@ impl Engine {
                         eprintln!("warning: ponderhit not supported");
                     }
                     UciToEngine::Quit => self.quit(),
-                    UciToEngine::GoInfinite => self
-                        .search
-                        .send(EngineToSearch::Start(SearchMode::Infinite)),
-                    UciToEngine::GoMoveTime(movetime) => self
-                        .search
-                        .send(EngineToSearch::Start(SearchMode::MoveTime(movetime))),
-                    UciToEngine::GoGameTime(gametime) => self
-                        .search
-                        .send(EngineToSearch::Start(SearchMode::GameTime(gametime))),
-                    UciToEngine::GoDepth(depth) => self
-                        .search
-                        .send(EngineToSearch::Start(SearchMode::Depth(depth))),
+                    UciToEngine::Go(time_restriction, search_restrictions) => {
+                        self.search.send(EngineToSearch::Start(SearchMode {
+                            time_restriction,
+                            search_restrictions,
+                        }))
+                    }
                     UciToEngine::Error(error) => {
                         eprintln!("uci error: {error}");
                     }
@@ -92,6 +87,7 @@ impl Engine {
                         cp,
                         nodes,
                         nps,
+                        hashfull,
                         pv,
                     } => self.uci.send(EngineToUci::Summary {
                         depth,
@@ -100,6 +96,7 @@ impl Engine {
                         cp,
                         nodes,
                         nps,
+                        hashfull,
                         pv,
                     }),
                 },

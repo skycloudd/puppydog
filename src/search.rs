@@ -1,13 +1,12 @@
 use crate::{
     EngineReport,
     evaluate::{EVAL_INFINITY, Eval, evaluate},
-    uci::GameTime,
+    transposition_table::{Entry, Flag, TranspositionTable},
+    uci::{SearchRestrictions, TimeRestriction},
 };
 use core::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
-use shakmaty::{
-    Chess, Color, EnPassantMode, KnownOutcome, Move, Outcome, Position as _, zobrist::Zobrist64,
-};
+use shakmaty::{Chess, Color, EnPassantMode, Move, Position as _, zobrist::Zobrist64};
 use std::{
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -30,6 +29,7 @@ pub enum SearchToEngine {
         cp: Eval,
         nodes: u64,
         nps: u64,
+        hashfull: u16,
         pv: Vec<Move>,
     },
 }
@@ -51,6 +51,7 @@ impl Search {
         report_tx: Sender<EngineReport>,
         position: Arc<Mutex<Chess>>,
         history: Arc<Mutex<History>>,
+        transposition_table: Arc<Mutex<TranspositionTable>>,
     ) {
         let (control_tx, control_rx) = crossbeam_channel::unbounded();
 
@@ -80,13 +81,18 @@ impl Search {
                         search_mode: &search_mode.unwrap(),
                         search_state: &mut SearchState::default(),
                         history: &mut history.lock().unwrap(),
+                        transposition_table: &mut transposition_table.lock().unwrap(),
                     };
 
                     let (best_move, terminate) = iterative_deepening(&mut refs);
 
-                    let report = SearchToEngine::BestMove(best_move);
+                    if let Some(best_move) = best_move {
+                        let report = SearchToEngine::BestMove(best_move);
 
-                    report_tx.send(EngineReport::Search(report)).unwrap();
+                        report_tx.send(EngineReport::Search(report)).unwrap();
+                    } else {
+                        eprintln!("warning: no move found in time");
+                    }
 
                     if let Some(terminate) = terminate {
                         match terminate {
@@ -114,13 +120,13 @@ impl Search {
     }
 }
 
-fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>) {
+fn iterative_deepening(refs: &mut SearchRefs) -> (Option<Move>, Option<SearchTerminate>) {
     let mut best_move = None;
     let mut root_pv = Vec::new();
     let mut depth = 1;
     let mut stop = false;
 
-    if let SearchMode::GameTime(gametime) = &refs.search_mode {
+    if let Some(TimeRestriction::GameTime(gametime)) = &refs.search_mode.time_restriction {
         let (clock, increment) = match refs.position.turn() {
             Color::White => (gametime.white_time, gametime.white_increment),
             Color::Black => (gametime.black_time, gametime.black_increment),
@@ -138,11 +144,13 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
         );
 
         let time_slice = (time + increment)
-            .checked_sub(Duration::from_millis(100))
-            .unwrap();
+            .saturating_sub(Duration::from_millis(100))
+            .max(Duration::from_millis(1));
 
         refs.search_state.allocated_time = time_slice;
     }
+
+    refs.transposition_table.clear();
 
     refs.search_state.start_time = Some(Instant::now());
 
@@ -160,11 +168,6 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
 
             let elapsed = refs.search_state.start_time.unwrap().elapsed();
 
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss
-            )]
             let nps = (refs.search_state.nodes as f64 / elapsed.as_secs_f64()) as u64;
 
             let report = SearchToEngine::Summary {
@@ -174,6 +177,7 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
                 cp: eval,
                 nodes: refs.search_state.nodes,
                 nps,
+                hashfull: refs.transposition_table.hash_full(),
                 pv: root_pv.clone(),
             };
 
@@ -182,20 +186,22 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
             depth += 1;
         }
 
-        let is_time_up = match refs.search_mode {
-            SearchMode::GameTime(_) => {
+        let is_time_up = match refs.search_mode.time_restriction {
+            Some(TimeRestriction::GameTime(_)) => {
                 refs.search_state.start_time.unwrap().elapsed()
                     >= refs.search_state.allocated_time.mul_f32(0.7)
             }
             _ => false,
         };
 
+        check_terminate(refs);
+
         if is_time_up || refs.search_state.terminate.is_some() {
             stop = true;
         }
     }
 
-    (best_move.unwrap(), refs.search_state.terminate)
+    (best_move, refs.search_state.terminate)
 }
 
 fn negamax(
@@ -225,7 +231,37 @@ fn negamax(
         return quiescence(refs, pv, alpha, beta);
     }
 
-    let moves = refs.position.legal_moves();
+    let (tt_value, tt_move) = if let Some(data) = refs
+        .transposition_table
+        .probe(refs.position.zobrist_hash(EnPassantMode::Legal))
+    {
+        let tt_result = data.get(depth, refs.search_state.ply, alpha, beta);
+
+        (
+            tt_result.0,
+            tt_result
+                .1
+                .and_then(|mv| mv.unpack().to_move(refs.position).ok()),
+        )
+    } else {
+        (None, None)
+    };
+
+    if let Some(tt_value) = tt_value
+        && refs.search_state.ply > 0
+    {
+        return tt_value;
+    }
+
+    let mut moves = refs.position.legal_moves();
+
+    order_moves(&mut moves, tt_move);
+
+    let mut hash_flag = Flag::Alpha;
+    let mut best_move = None;
+    let mut best_score = -EVAL_INFINITY - 1;
+
+    let no_moves = moves.is_empty();
 
     for legal in moves {
         let old_pos = make_move(refs, legal);
@@ -234,6 +270,7 @@ fn negamax(
 
         let eval_score = if refs.position.outcome().is_draw()
             || refs.history.is_threefold_repetition(refs.position)
+            || refs.position.halfmoves() >= 100
         {
             0
         } else {
@@ -242,25 +279,45 @@ fn negamax(
 
         unmake_move(refs, old_pos);
 
-        if eval_score >= beta {
-            return beta;
-        }
+        if eval_score > best_score {
+            best_score = eval_score;
+            best_move = Some(legal);
 
-        if eval_score > alpha {
-            alpha = eval_score;
+            if eval_score >= beta {
+                hash_flag = Flag::Beta;
 
-            pv.clear();
-            pv.push(legal);
-            pv.append(&mut node_pv);
+                break;
+            }
+
+            if eval_score > alpha {
+                hash_flag = Flag::Exact;
+
+                alpha = eval_score;
+
+                pv.clear();
+                pv.push(legal);
+                pv.append(&mut node_pv);
+            }
         }
     }
 
-    match refs.position.outcome() {
-        Outcome::Known(KnownOutcome::Decisive { .. }) => {
-            -EVAL_INFINITY + Eval::from(refs.search_state.ply)
+    if no_moves {
+        if refs.position.is_check() {
+            -EVAL_INFINITY + refs.search_state.ply as Eval
+        } else {
+            0
         }
-        Outcome::Known(KnownOutcome::Draw) => 0,
-        Outcome::Unknown => alpha,
+    } else {
+        refs.transposition_table.insert(Entry::new(
+            refs.position.zobrist_hash(EnPassantMode::Legal),
+            depth,
+            refs.search_state.ply,
+            hash_flag,
+            best_score,
+            best_move.unwrap(),
+        ));
+
+        best_score
     }
 }
 
@@ -285,7 +342,9 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
         alpha = best_value;
     }
 
-    let moves = refs.position.capture_moves();
+    let mut moves = refs.position.capture_moves();
+
+    order_moves(&mut moves, None);
 
     for legal in moves {
         let old_pos = make_move(refs, legal);
@@ -314,6 +373,27 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
     }
 
     best_value
+}
+
+fn order_moves(moves: &mut [Move], tt_move: Option<Move>) {
+    pdqsort::sort_by_key(moves, |mv| {
+        if let Some(tt_move) = tt_move
+            && *mv == tt_move
+        {
+            MoveScore::Pv
+        } else if mv.is_capture() {
+            MoveScore::Capture
+        } else {
+            MoveScore::NonCapture
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MoveScore {
+    Pv,
+    Capture,
+    NonCapture,
 }
 
 fn make_move(refs: &mut SearchRefs, legal: Move) -> Chess {
@@ -349,23 +429,34 @@ fn check_terminate(refs: &mut SearchRefs) {
         }
     }
 
-    match refs.search_mode {
-        SearchMode::Infinite => {}
-        SearchMode::MoveTime(movetime) => {
-            if &refs.search_state.start_time.unwrap().elapsed() > movetime {
+    match refs.search_mode.time_restriction {
+        Some(TimeRestriction::Ponder) => todo!(),
+        Some(TimeRestriction::Infinite) => {}
+        Some(TimeRestriction::MoveTime(movetime)) => {
+            if refs.search_state.start_time.unwrap().elapsed() > movetime {
                 refs.search_state.terminate = Some(SearchTerminate::Stop);
             }
         }
-        SearchMode::GameTime(_) => {
-            if refs.search_state.start_time.unwrap().elapsed() > refs.search_state.allocated_time {
-                refs.search_state.terminate = Some(SearchTerminate::Stop);
-            }
+        Some(TimeRestriction::GameTime(_))
+            if refs.search_state.start_time.unwrap().elapsed()
+                > refs.search_state.allocated_time =>
+        {
+            refs.search_state.terminate = Some(SearchTerminate::Stop);
         }
-        SearchMode::Depth(search_depth) => {
-            if refs.search_state.depth > *search_depth {
-                refs.search_state.terminate = Some(SearchTerminate::Stop);
-            }
-        }
+        Some(TimeRestriction::GameTime(_)) => {}
+        None => {}
+    }
+
+    if let Some(depth) = refs.search_mode.search_restrictions.depth
+        && refs.search_state.depth > depth
+    {
+        refs.search_state.terminate = Some(SearchTerminate::Stop);
+    }
+
+    if let Some(nodes) = refs.search_mode.search_restrictions.nodes
+        && refs.search_state.nodes > nodes
+    {
+        refs.search_state.terminate = Some(SearchTerminate::Stop);
     }
 }
 
@@ -377,6 +468,7 @@ struct SearchRefs<'a> {
     search_mode: &'a SearchMode,
     search_state: &'a mut SearchState,
     history: &'a mut History,
+    transposition_table: &'a mut TranspositionTable,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -415,11 +507,9 @@ pub struct HistoryEntry {
 }
 
 #[derive(Debug)]
-pub enum SearchMode {
-    Infinite,
-    MoveTime(Duration),
-    GameTime(GameTime),
-    Depth(u8),
+pub struct SearchMode {
+    pub time_restriction: Option<TimeRestriction>,
+    pub search_restrictions: SearchRestrictions,
 }
 
 #[derive(Debug, Default)]
