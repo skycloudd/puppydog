@@ -155,7 +155,14 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
     while depth <= 128 && !stop {
         refs.search_state.depth = depth;
 
-        let eval = negamax(refs, &mut root_pv, depth, -EVAL_INFINITY, EVAL_INFINITY);
+        let eval = negamax(
+            refs,
+            &mut root_pv,
+            depth,
+            -EVAL_INFINITY,
+            EVAL_INFINITY,
+            NodeType::Root,
+        );
 
         check_terminate(refs);
 
@@ -208,6 +215,7 @@ fn negamax(
     mut depth: u8,
     mut alpha: Eval,
     beta: Eval,
+    node_type: NodeType,
 ) -> Eval {
     debug_assert!(alpha < beta);
 
@@ -246,10 +254,56 @@ fn negamax(
     };
 
     if let Some(tt_value) = tt_value
-        && refs.search_state.ply > 0
+        && !matches!(node_type, NodeType::Root | NodeType::Pv)
     {
         return tt_value;
     }
+
+    let static_eval = tt_value
+        .filter(|tt_value| *tt_value < (EVAL_INFINITY - 256) && *tt_value > (256 - EVAL_INFINITY))
+        .unwrap_or_else(|| evaluate(refs.position));
+
+    let our_sliding_pieces = refs.position.board().by_role(Role::Bishop)
+        & refs.position.board().by_role(Role::Rook)
+        & refs.position.board().by_role(Role::Queen)
+        & refs.position.board().by_color(refs.position.turn());
+
+    let do_nmp =
+        static_eval >= beta && our_sliding_pieces.any() && !refs.search_state.after_null_move;
+
+    if node_type != NodeType::Root
+        && do_nmp
+        && let Ok(null_move_position) = refs.position.clone().swap_turn()
+    {
+        let old_pos = core::mem::replace(refs.position, null_move_position);
+
+        refs.search_state.ply += 1;
+
+        refs.history.add_position(refs.position);
+
+        refs.search_state.after_null_move = true;
+
+        let eval_score = -negamax(
+            refs,
+            &mut Vec::new(),
+            depth - 3,
+            -beta,
+            -beta - 1,
+            NodeType::Other,
+        );
+
+        unmake_move(refs, old_pos);
+
+        if refs.search_state.terminate.is_some() {
+            return 0;
+        }
+
+        if eval_score >= beta {
+            return beta;
+        }
+    }
+
+    refs.search_state.after_null_move = false;
 
     let mut moves = refs.position.legal_moves();
 
@@ -258,26 +312,46 @@ fn negamax(
     let mut hash_flag = Flag::Alpha;
     let mut best_move = None;
     let mut best_score = -EVAL_INFINITY - 1;
-    let mut found_pv_move = false;
 
     let no_moves = moves.is_empty();
 
-    for legal in moves.into_iter().rev() {
+    for (idx, legal) in moves.into_iter().rev().enumerate() {
         let old_pos = make_move(refs, legal);
 
         let mut node_pv = Vec::new();
 
         let mut eval_score = 0;
 
+        let child_node_type = if idx == 0 {
+            NodeType::Pv
+        } else {
+            NodeType::Other
+        };
+
         if !is_draw(refs) {
-            if found_pv_move {
-                eval_score = -negamax(refs, &mut node_pv, depth - 1, -alpha - 1, -alpha);
+            if child_node_type == NodeType::Pv {
+                eval_score = -negamax(
+                    refs,
+                    &mut node_pv,
+                    depth - 1,
+                    -beta,
+                    -alpha,
+                    child_node_type,
+                );
+            } else {
+                eval_score = -negamax(
+                    refs,
+                    &mut node_pv,
+                    depth - 1,
+                    -alpha - 1,
+                    -alpha,
+                    child_node_type,
+                );
 
                 if (eval_score > alpha) && (eval_score < beta) {
-                    eval_score = -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha);
+                    eval_score =
+                        -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha, NodeType::Pv);
                 }
-            } else {
-                eval_score = -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha);
             }
         };
 
@@ -308,7 +382,6 @@ fn negamax(
 
                 alpha = eval_score;
 
-                found_pv_move = true;
                 pv.clear();
                 pv.push(legal);
                 pv.append(&mut node_pv);
@@ -564,6 +637,13 @@ impl History {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeType {
+    Root,
+    Pv,
+    Other,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct HistoryEntry {
     hash: Zobrist64,
@@ -586,6 +666,7 @@ struct SearchState {
     soft_time: Duration,
     allocated_time: Duration,
     killer_moves: KillerTable,
+    after_null_move: bool,
 }
 
 const NUM_KILLER_MOVES: usize = 2;
