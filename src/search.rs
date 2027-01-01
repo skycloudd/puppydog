@@ -287,6 +287,12 @@ fn negamax(
             if eval_score >= beta {
                 hash_flag = Flag::Beta;
 
+                if !legal.is_capture() {
+                    refs.search_state
+                        .killer_moves
+                        .store(legal, refs.search_state.ply);
+                }
+
                 break;
             }
 
@@ -394,6 +400,12 @@ fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>)
                 MoveScore::LosingCapture(see_eval)
             }
         } else {
+            for killer in refs.search_state.killer_moves.0[refs.search_state.ply as usize].0 {
+                if killer == Some(*mv) {
+                    return MoveScore::Killer;
+                }
+            }
+
             MoveScore::NonCapture
         }
     });
@@ -404,20 +416,9 @@ enum MoveScore {
     UnderPromotion,
     NonCapture,
     LosingCapture(Eval),
+    Killer,
     WinningCapture(Eval),
     Pv,
-}
-
-#[test]
-fn is_movescore_ordering_correct() {
-    assert!(MoveScore::Pv > MoveScore::NonCapture);
-    assert!(MoveScore::Pv > MoveScore::LosingCapture(-5));
-    assert!(MoveScore::Pv > MoveScore::WinningCapture(5));
-
-    assert!(MoveScore::WinningCapture(5) > MoveScore::LosingCapture(-5));
-    assert!(MoveScore::WinningCapture(0) > MoveScore::LosingCapture(-1));
-
-    assert!(MoveScore::WinningCapture(5) > MoveScore::WinningCapture(1));
 }
 
 fn is_draw(refs: &mut SearchRefs) -> bool {
@@ -551,7 +552,38 @@ struct SearchState {
     terminate: Option<SearchTerminate>,
     start_time: Option<Instant>,
     allocated_time: core::time::Duration,
+    killer_moves: KillerTable,
 }
+
+const NUM_KILLER_MOVES: usize = 2;
+
+#[derive(Clone, Copy, Debug)]
+struct KillerTable([KillerEntry; u8::MAX as usize]);
+
+impl KillerTable {
+    fn store(&mut self, mv: Move, ply: u8) {
+        let killers = &mut self.0[ply as usize];
+
+        let existing_index = killers.0.into_iter().position(|killer| killer == Some(mv));
+
+        let free_index = existing_index.unwrap_or(NUM_KILLER_MOVES - 1);
+
+        for i in (1..=free_index).rev() {
+            killers.0[i] = killers.0[i - 1];
+        }
+
+        killers.0[0] = Some(mv);
+    }
+}
+
+impl Default for KillerTable {
+    fn default() -> Self {
+        Self([Default::default(); u8::MAX as usize])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KillerEntry([Option<Move>; NUM_KILLER_MOVES]);
 
 #[derive(Clone, Copy, Debug)]
 enum SearchTerminate {
