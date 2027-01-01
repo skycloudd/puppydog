@@ -7,7 +7,7 @@ use crate::{
 };
 use core::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
-use shakmaty::{Chess, Color, EnPassantMode, Move, Position as _, zobrist::Zobrist64};
+use shakmaty::{Chess, Color, EnPassantMode, Move, Position as _, Role, zobrist::Zobrist64};
 use std::{
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -383,6 +383,8 @@ fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>)
             && *mv == tt_move
         {
             MoveScore::Pv
+        } else if mv.promotion().is_some_and(|role| role != Role::Queen) {
+            MoveScore::UnderPromotion
         } else if mv.is_capture() {
             let see_eval = static_exchange_evaluation(refs.position, *mv);
 
@@ -399,6 +401,7 @@ fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum MoveScore {
+    UnderPromotion,
     NonCapture,
     LosingCapture(Eval),
     WinningCapture(Eval),
