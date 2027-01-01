@@ -229,7 +229,9 @@ fn negamax(
 
     refs.search_state.nodes += 1;
 
-    if refs.position.is_check() {
+    let in_check = refs.position.is_check();
+
+    if in_check {
         depth += 1;
     }
 
@@ -270,7 +272,7 @@ fn negamax(
             | refs.position.board().by_role(Role::Queen));
 
     let do_nmp = depth >= 3
-        && !refs.position.is_check()
+        && !in_check
         && static_eval >= beta
         && our_sliding_pieces.any()
         && !refs.search_state.after_null_move;
@@ -323,14 +325,14 @@ fn negamax(
 
     let no_moves = moves.is_empty();
 
-    for (idx, legal) in moves.into_iter().rev().enumerate() {
+    for (move_idx, legal) in moves.into_iter().rev().enumerate() {
         let old_pos = make_move(refs, legal);
 
         let mut node_pv = Vec::new();
 
         let mut eval_score = 0;
 
-        let child_node_type = if idx == 0 && node_type != NodeType::Other {
+        let child_node_type = if move_idx == 0 && node_type != NodeType::Other {
             NodeType::Pv
         } else {
             NodeType::Other
@@ -347,14 +349,34 @@ fn negamax(
                     child_node_type,
                 );
             } else {
+                let reduce = depth >= 3
+                    && move_idx >= 3
+                    && !in_check
+                    && !legal.is_capture()
+                    && !legal.is_promotion()
+                    && !refs.position.is_check();
+
+                let reduction = u8::from(reduce);
+
                 eval_score = -negamax(
                     refs,
                     &mut node_pv,
-                    depth - 1,
+                    depth - 1 - reduction,
                     -alpha - 1,
                     -alpha,
                     child_node_type,
                 );
+
+                if reduction > 0 && eval_score > alpha {
+                    eval_score = -negamax(
+                        refs,
+                        &mut node_pv,
+                        depth - 1,
+                        -alpha - 1,
+                        -alpha,
+                        child_node_type,
+                    );
+                }
 
                 if (eval_score > alpha) && (eval_score < beta) {
                     eval_score =
@@ -398,7 +420,7 @@ fn negamax(
     }
 
     if no_moves {
-        if refs.position.is_check() {
+        if in_check {
             -EVAL_INFINITY + refs.search_state.ply as Eval
         } else {
             0
