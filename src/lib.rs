@@ -6,6 +6,7 @@ use uci::{EngineToUci, Uci, UciToEngine};
 
 mod evaluate;
 mod search;
+mod see;
 mod transposition_table;
 mod uci;
 

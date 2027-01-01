@@ -1,6 +1,7 @@
 use crate::{
     EngineReport,
     evaluate::{EVAL_INFINITY, Eval, evaluate},
+    see::static_exchange_evaluation,
     transposition_table::{Entry, Flag, TranspositionTable},
     uci::{SearchRestrictions, TimeRestriction},
 };
@@ -249,26 +250,32 @@ fn negamax(
 
     let mut moves = refs.position.legal_moves();
 
-    order_moves(&mut moves, tt_move);
+    order_moves(refs, &mut moves, tt_move);
 
     let mut hash_flag = Flag::Alpha;
     let mut best_move = None;
     let mut best_score = -EVAL_INFINITY - 1;
+    let mut found_pv_move = false;
 
     let no_moves = moves.is_empty();
 
-    for legal in moves {
+    for legal in moves.into_iter().rev() {
         let old_pos = make_move(refs, legal);
 
         let mut node_pv = Vec::new();
 
-        let eval_score = if refs.position.outcome().is_draw()
-            || refs.history.is_threefold_repetition(refs.position)
-            || refs.position.halfmoves() >= 100
-        {
-            0
-        } else {
-            -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha)
+        let mut eval_score = 0;
+
+        if !is_draw(refs) {
+            if found_pv_move {
+                eval_score = -negamax(refs, &mut node_pv, depth - 1, -alpha - 1, -alpha);
+
+                if (eval_score > alpha) && (eval_score < beta) {
+                    eval_score = -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha);
+                }
+            } else {
+                eval_score = -negamax(refs, &mut node_pv, depth - 1, -beta, -alpha);
+            }
         };
 
         unmake_move(refs, old_pos);
@@ -288,6 +295,7 @@ fn negamax(
 
                 alpha = eval_score;
 
+                found_pv_move = true;
                 pv.clear();
                 pv.push(legal);
                 pv.append(&mut node_pv);
@@ -326,21 +334,21 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
 
     refs.search_state.nodes += 1;
 
-    let mut best_value = evaluate(refs.position);
+    let mut best_score = evaluate(refs.position);
 
-    if best_value >= beta {
-        return beta;
+    if best_score >= beta {
+        return best_score;
     }
 
-    if best_value > alpha {
-        alpha = best_value;
+    if best_score > alpha {
+        alpha = best_score;
     }
 
     let mut moves = refs.position.capture_moves();
 
-    order_moves(&mut moves, None);
+    order_moves(refs, &mut moves, None);
 
-    for legal in moves {
+    for legal in moves.into_iter().rev() {
         let old_pos = make_move(refs, legal);
 
         let mut node_pv = Vec::new();
@@ -353,8 +361,8 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
             return eval_score;
         }
 
-        if eval_score > best_value {
-            best_value = eval_score;
+        if eval_score > best_score {
+            best_score = eval_score;
         }
 
         if eval_score > alpha {
@@ -366,17 +374,23 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
         }
     }
 
-    best_value
+    best_score
 }
 
-fn order_moves(moves: &mut [Move], tt_move: Option<Move>) {
+fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>) {
     pdqsort::sort_by_key(moves, |mv| {
         if let Some(tt_move) = tt_move
             && *mv == tt_move
         {
             MoveScore::Pv
         } else if mv.is_capture() {
-            MoveScore::Capture
+            let see_eval = static_exchange_evaluation(refs.position, *mv);
+
+            if see_eval >= 0 {
+                MoveScore::WinningCapture(see_eval)
+            } else {
+                MoveScore::LosingCapture(see_eval)
+            }
         } else {
             MoveScore::NonCapture
         }
@@ -385,9 +399,28 @@ fn order_moves(moves: &mut [Move], tt_move: Option<Move>) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum MoveScore {
-    Pv,
-    Capture,
     NonCapture,
+    LosingCapture(Eval),
+    WinningCapture(Eval),
+    Pv,
+}
+
+#[test]
+fn is_movescore_ordering_correct() {
+    assert!(MoveScore::Pv > MoveScore::NonCapture);
+    assert!(MoveScore::Pv > MoveScore::LosingCapture(-5));
+    assert!(MoveScore::Pv > MoveScore::WinningCapture(5));
+
+    assert!(MoveScore::WinningCapture(5) > MoveScore::LosingCapture(-5));
+    assert!(MoveScore::WinningCapture(0) > MoveScore::LosingCapture(-1));
+
+    assert!(MoveScore::WinningCapture(5) > MoveScore::WinningCapture(1));
+}
+
+fn is_draw(refs: &mut SearchRefs) -> bool {
+    refs.position.outcome().is_draw()
+        || refs.history.is_threefold_repetition(refs.position)
+        || refs.position.halfmoves() >= 100
 }
 
 fn make_move(refs: &mut SearchRefs, legal: Move) -> Chess {

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+arrayvec = "0.7.9"
 assert_size = "0.2.0"
 crossbeam-channel = "0.5.17"
 pdqsort = "1.0.3"
