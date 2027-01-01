@@ -346,7 +346,13 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
 
     refs.search_state.nodes += 1;
 
-    let mut best_score = evaluate(refs.position);
+    let in_check = refs.position.is_check();
+
+    let mut best_score = if in_check {
+        -EVAL_INFINITY + refs.search_state.ply as Eval
+    } else {
+        evaluate(refs.position)
+    };
 
     if best_score >= beta {
         return best_score;
@@ -356,12 +362,16 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
         alpha = best_score;
     }
 
-    let mut moves = refs.position.capture_moves();
+    let mut moves = if in_check {
+        refs.position.legal_moves()
+    } else {
+        refs.position.capture_moves()
+    };
 
     order_moves(refs, &mut moves, None);
 
     for legal in moves.into_iter().rev() {
-        if static_exchange_evaluation(refs.position, legal) < 0 {
+        if !in_check && static_exchange_evaluation(refs.position, legal) < 0 {
             continue;
         }
 
@@ -369,7 +379,11 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
 
         let mut node_pv = Vec::new();
 
-        let eval_score = -quiescence(refs, &mut node_pv, -beta, -alpha);
+        let eval_score = if in_check && is_draw(refs) {
+            0
+        } else {
+            -quiescence(refs, &mut node_pv, -beta, -alpha)
+        };
 
         unmake_move(refs, old_pos);
 
@@ -377,12 +391,12 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
             return 0;
         }
 
-        if eval_score >= beta {
-            return eval_score;
-        }
-
         if eval_score > best_score {
             best_score = eval_score;
+        }
+
+        if eval_score >= beta {
+            break;
         }
 
         if eval_score > alpha {

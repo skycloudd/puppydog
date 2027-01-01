@@ -144,6 +144,8 @@ impl Uci {
                 let mut position: Chess = setup.position(CastlingMode::Standard).unwrap();
                 let mut history = History::default();
 
+                history.add_position(&position);
+
                 for mv in moves {
                     let parsed_move = UciMove::from_ascii(mv.to_string().as_bytes())?
                         .to_move(&position)
