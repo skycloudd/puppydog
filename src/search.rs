@@ -263,10 +263,10 @@ fn negamax(
         .filter(|tt_value| *tt_value < (EVAL_INFINITY - 256) && *tt_value > (256 - EVAL_INFINITY))
         .unwrap_or_else(|| evaluate(refs.position));
 
-    let our_sliding_pieces = refs.position.board().by_role(Role::Bishop)
-        & refs.position.board().by_role(Role::Rook)
-        & refs.position.board().by_role(Role::Queen)
-        & refs.position.board().by_color(refs.position.turn());
+    let our_sliding_pieces = refs.position.board().by_color(refs.position.turn())
+        & (refs.position.board().by_role(Role::Bishop)
+            | refs.position.board().by_role(Role::Rook)
+            | refs.position.board().by_role(Role::Queen));
 
     let do_nmp =
         static_eval >= beta && our_sliding_pieces.any() && !refs.search_state.after_null_move;
@@ -286,24 +286,28 @@ fn negamax(
         let eval_score = -negamax(
             refs,
             &mut Vec::new(),
-            depth - 3,
+            depth.saturating_sub(3),
             -beta,
-            -beta - 1,
+            -beta + 1,
             NodeType::Other,
         );
 
         unmake_move(refs, old_pos);
+
+        refs.search_state.after_null_move = false;
 
         if refs.search_state.terminate.is_some() {
             return 0;
         }
 
         if eval_score >= beta {
-            return beta;
+            return if eval_score > EVAL_INFINITY - 256 {
+                beta
+            } else {
+                eval_score
+            };
         }
     }
-
-    refs.search_state.after_null_move = false;
 
     let mut moves = refs.position.legal_moves();
 
@@ -322,7 +326,7 @@ fn negamax(
 
         let mut eval_score = 0;
 
-        let child_node_type = if idx == 0 {
+        let child_node_type = if idx == 0 && node_type != NodeType::Other {
             NodeType::Pv
         } else {
             NodeType::Other
