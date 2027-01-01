@@ -264,14 +264,18 @@ fn negamax(
         .unwrap_or_else(|| evaluate(refs.position));
 
     let our_sliding_pieces = refs.position.board().by_color(refs.position.turn())
-        & (refs.position.board().by_role(Role::Bishop)
+        & (refs.position.board().by_role(Role::Knight)
+            | refs.position.board().by_role(Role::Bishop)
             | refs.position.board().by_role(Role::Rook)
             | refs.position.board().by_role(Role::Queen));
 
-    let do_nmp =
-        static_eval >= beta && our_sliding_pieces.any() && !refs.search_state.after_null_move;
+    let do_nmp = depth >= 3
+        && !refs.position.is_check()
+        && static_eval >= beta
+        && our_sliding_pieces.any()
+        && !refs.search_state.after_null_move;
 
-    if node_type != NodeType::Root
+    if node_type == NodeType::Other
         && do_nmp
         && let Ok(null_move_position) = refs.position.clone().swap_turn()
     {
@@ -286,7 +290,7 @@ fn negamax(
         let eval_score = -negamax(
             refs,
             &mut Vec::new(),
-            depth.saturating_sub(3),
+            depth - 3,
             -beta,
             -beta + 1,
             NodeType::Other,
