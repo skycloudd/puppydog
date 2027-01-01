@@ -7,6 +7,7 @@ pub struct TranspositionTable {
     table: Box<[Bucket]>,
     used_entries: usize,
     total_entries: usize,
+    generation: u8,
 }
 
 impl TranspositionTable {
@@ -21,17 +22,24 @@ impl TranspositionTable {
             table: table.into_boxed_slice(),
             used_entries: 0,
             total_entries: total_buckets * Bucket::ENTRIES,
+            generation: 0,
         }
     }
 
-    pub fn insert(&mut self, entry: Entry) {
+    pub fn new_search(&mut self) {
+        self.generation = (self.generation + 1) % 64;
+    }
+
+    pub fn insert(&mut self, mut entry: Entry) {
         if self.table.is_empty() {
             return;
         }
 
+        entry.gen_flag |= self.generation << 2;
+
         let index = self.hash_idx(entry.key);
 
-        self.table[index].store(entry, &mut self.used_entries);
+        self.table[index].store(entry, self.generation, &mut self.used_entries);
     }
 
     pub fn probe(&self, key: Zobrist64) -> Option<&Entry> {
@@ -82,20 +90,23 @@ struct Bucket {
 impl Bucket {
     const ENTRIES: usize = 64 / core::mem::size_of::<Entry>();
 
-    fn store(&mut self, entry: Entry, used_entries: &mut usize) {
-        let mut lowest_depth_index = 0;
+    fn store(&mut self, entry: Entry, generation: u8, used_entries: &mut usize) {
+        let index = self
+            .entries
+            .iter()
+            .position(|e| !e.is_empty() && e.key == entry.key)
+            .or_else(|| self.entries.iter().position(Entry::is_empty))
+            .unwrap_or_else(|| {
+                (0..Self::ENTRIES)
+                    .min_by_key(|&i| self.entries[i].value(generation))
+                    .unwrap()
+            });
 
-        for i in 0..Self::ENTRIES {
-            if self.entries[i].depth < self.entries[lowest_depth_index].depth {
-                lowest_depth_index = i;
-            }
-        }
-
-        if self.entries[lowest_depth_index].flag.is_none() {
+        if self.entries[index].is_empty() {
             *used_entries += 1;
         }
 
-        self.entries[lowest_depth_index] = entry;
+        self.entries[index] = entry;
     }
 }
 
@@ -106,7 +117,8 @@ assert_size!(Entry, 16);
 pub struct Entry {
     key: Zobrist64,
     depth: u8,
-    flag: Option<Flag>,
+    /// bits 0-1: flag (0 = empty), bits 2-7: generation
+    gen_flag: u8,
     score: Eval,
     best_move: Option<PackedUciMove>,
 }
@@ -123,7 +135,7 @@ impl Entry {
         Self {
             key,
             depth,
-            flag: Some(flag),
+            gen_flag: flag as u8,
             score: score_seen_from_node(score, ply),
             best_move: Some(PackedUciMove::pack(
                 best_move.to_uci(CastlingMode::Standard),
@@ -143,30 +155,34 @@ impl Entry {
         if self.depth >= depth {
             let tt_score = score_seen_from_root(self.score, ply);
 
-            match self.flag.unwrap() {
-                Flag::Exact => {
-                    value = Some(tt_score);
-                }
-                Flag::Alpha => {
-                    if self.score <= alpha {
-                        value = Some(tt_score);
-                    }
-                }
-                Flag::Beta => {
-                    if self.score >= beta {
-                        value = Some(tt_score);
-                    }
-                }
+            let usable = match self.gen_flag & 0b11 {
+                1 => true,
+                2 => tt_score <= alpha,
+                3 => tt_score >= beta,
+                _ => false,
+            };
+
+            if usable {
+                value = Some(tt_score);
             }
         }
 
         (value, self.best_move)
     }
+
+    fn value(&self, generation: u8) -> i16 {
+        let age = generation.wrapping_sub(self.gen_flag >> 2) % 64;
+        i16::from(self.depth) - 4 * i16::from(age)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.gen_flag & 0b11 == 0
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Flag {
-    Exact,
+    Exact = 1,
     Alpha,
     Beta,
 }

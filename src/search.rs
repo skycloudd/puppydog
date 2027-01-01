@@ -122,6 +122,8 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
     let mut depth = 1;
     let mut stop = false;
 
+    refs.transposition_table.new_search();
+
     if let Some(TimeRestriction::GameTime(gametime)) = &refs.search_mode.time_restriction {
         let (clock, increment) = match refs.position.turn() {
             Color::White => (gametime.white_time, gametime.white_increment),
@@ -280,6 +282,10 @@ fn negamax(
 
         unmake_move(refs, old_pos);
 
+        if refs.search_state.terminate.is_some() {
+            return 0;
+        }
+
         if eval_score > best_score {
             best_score = eval_score;
             best_move = Some(legal);
@@ -355,6 +361,10 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
     order_moves(refs, &mut moves, None);
 
     for legal in moves.into_iter().rev() {
+        if static_exchange_evaluation(refs.position, legal) < 0 {
+            continue;
+        }
+
         let old_pos = make_move(refs, legal);
 
         let mut node_pv = Vec::new();
@@ -362,6 +372,10 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
         let eval_score = -quiescence(refs, &mut node_pv, -beta, -alpha);
 
         unmake_move(refs, old_pos);
+
+        if refs.search_state.terminate.is_some() {
+            return 0;
+        }
 
         if eval_score >= beta {
             return eval_score;
@@ -384,12 +398,14 @@ fn quiescence(refs: &mut SearchRefs, pv: &mut Vec<Move>, mut alpha: Eval, beta: 
 }
 
 fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>) {
-    pdqsort::sort_by_key(moves, |mv| {
+    moves.sort_by_cached_key(|mv| {
         if let Some(tt_move) = tt_move
             && *mv == tt_move
         {
             MoveScore::Pv
-        } else if mv.promotion().is_some_and(|role| role != Role::Queen) {
+        } else if mv.promotion() == Some(Role::Queen) {
+            MoveScore::QueenPromotion
+        } else if mv.promotion().is_some() {
             MoveScore::UnderPromotion
         } else if mv.is_capture() {
             let see_eval = static_exchange_evaluation(refs.position, *mv);
@@ -414,15 +430,16 @@ fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum MoveScore {
     UnderPromotion,
-    NonCapture,
     LosingCapture(Eval),
+    NonCapture,
     Killer,
     WinningCapture(Eval),
+    QueenPromotion,
     Pv,
 }
 
 fn is_draw(refs: &mut SearchRefs) -> bool {
-    refs.position.outcome().is_draw()
+    refs.position.is_insufficient_material()
         || refs.history.is_threefold_repetition(refs.position)
         || refs.position.halfmoves() >= 100
 }

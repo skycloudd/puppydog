@@ -105,13 +105,11 @@ pub fn evaluate(position: &Chess) -> Eval {
     mg += MG_TEMPO * tempo;
     eg += EG_TEMPO * tempo;
 
-    let mg_game_phase = core::cmp::min(24, game_phase);
-    let endgame_game_phase = 24 - mg_game_phase;
+    let mg_phase = game_phase.min(24);
+    let eg_phase = 24 - mg_phase;
 
-    let eval = mg
-        .saturating_mul(mg_game_phase)
-        .saturating_add(eg.saturating_mul(endgame_game_phase))
-        .saturating_div(24);
+    let blended = (i32::from(mg) * mg_phase + i32::from(eg) * eg_phase) / 24;
+    let eval = blended as Eval;
 
     match position.turn() {
         Color::White => eval,
