@@ -130,22 +130,24 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
             Color::Black => (gametime.black_time, gametime.black_increment),
         };
 
-        let time = gametime.moves_to_go.map_or_else(
-            || clock / 20,
-            |mtg| {
-                if mtg == 0 {
-                    clock
-                } else {
-                    clock / u32::from(mtg)
-                }
-            },
-        );
+        let available = clock.saturating_sub(Duration::from_millis(50));
 
-        let time_slice = (time + increment)
-            .saturating_sub(Duration::from_millis(100))
+        let moves = gametime
+            .moves_to_go
+            .filter(|&m| m > 0)
+            .map_or(20, u32::from);
+
+        let base = available / moves + increment * 3 / 4;
+
+        // never risk more than 80% of the clock on one move
+        let hard = (base * 3)
+            .min(available * 4 / 5)
             .max(Duration::from_millis(1));
 
-        refs.search_state.allocated_time = time_slice;
+        let soft = (base * 3 / 5).min(hard);
+
+        refs.search_state.soft_time = soft;
+        refs.search_state.allocated_time = hard;
     }
 
     refs.search_state.start_time = Some(Instant::now());
@@ -184,8 +186,7 @@ fn iterative_deepening(refs: &mut SearchRefs) -> (Move, Option<SearchTerminate>)
 
         let is_time_up = match refs.search_mode.time_restriction {
             Some(TimeRestriction::GameTime(_)) => {
-                refs.search_state.start_time.unwrap().elapsed()
-                    >= refs.search_state.allocated_time.mul_f32(0.6)
+                refs.search_state.start_time.unwrap().elapsed() >= refs.search_state.soft_time
             }
             _ => false,
         };
@@ -421,7 +422,7 @@ fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>)
             MoveScore::QueenPromotion
         } else if mv.promotion().is_some() {
             MoveScore::UnderPromotion
-        } else if mv.is_capture() {
+        } else if mv.is_capture() && !mv.is_en_passant() {
             let see_eval = static_exchange_evaluation(refs.position, *mv);
 
             if see_eval >= 0 {
@@ -455,7 +456,7 @@ enum MoveScore {
 fn is_draw(refs: &mut SearchRefs) -> bool {
     refs.position.is_insufficient_material()
         || refs.history.is_threefold_repetition(refs.position)
-        || refs.position.halfmoves() >= 100
+        || (refs.position.halfmoves() >= 100 && !refs.position.is_checkmate())
 }
 
 fn make_move(refs: &mut SearchRefs, legal: Move) -> Chess {
@@ -582,7 +583,8 @@ struct SearchState {
     seldepth: u8,
     terminate: Option<SearchTerminate>,
     start_time: Option<Instant>,
-    allocated_time: core::time::Duration,
+    soft_time: Duration,
+    allocated_time: Duration,
     killer_moves: KillerTable,
 }
 

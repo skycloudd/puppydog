@@ -86,7 +86,14 @@ impl Uci {
             let mut quit = false;
 
             while !quit {
-                std::io::stdin().read_line(&mut incoming_data).unwrap();
+                let bytes = std::io::stdin().read_line(&mut incoming_data).unwrap();
+
+                if bytes == 0 {
+                    report_tx
+                        .send(EngineReport::Uci(UciToEngine::Quit))
+                        .unwrap();
+                    break;
+                }
 
                 let msgs = vampirc_uci::parse_with_unknown(&incoming_data);
 
