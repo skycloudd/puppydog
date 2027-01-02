@@ -1,7 +1,7 @@
 use crate::evaluate::Eval;
 use arrayvec::ArrayVec;
 use shakmaty::{
-    Bitboard, Chess, Color, Move, Piece, Position, Role,
+    Bitboard, Chess, Color, Move, Piece, Position, Rank, Role, Square,
     attacks::{bishop_attacks, king_attacks, knight_attacks, pawn_attacks, rook_attacks},
 };
 
@@ -12,6 +12,13 @@ pub fn static_exchange_evaluation(position: &Chess, capture: Move) -> Eval {
     let initial_color = position.turn();
 
     let mut blockers = position.board().occupied() ^ Bitboard::from_square(capture.from().unwrap());
+
+    if capture.is_en_passant() {
+        let captured_square =
+            Square::from_coords(target_square.file(), capture.from().unwrap().rank());
+
+        blockers ^= Bitboard::from_square(captured_square);
+    }
 
     let mut attackers =
         king_attacks(target_square) & blockers & position.board().by_role(Role::King)
@@ -40,7 +47,16 @@ pub fn static_exchange_evaluation(position: &Chess, capture: Move) -> Eval {
 
     let mut gains = ArrayVec::<_, 32>::new();
 
-    gains.push(role_value(initial_capture));
+    let mut first_gain = role_value(initial_capture);
+
+    if let Some(promotion) = capture.promotion() {
+        first_gain += role_value(promotion) - role_value(Role::Pawn);
+        target_role = promotion;
+    }
+
+    gains.push(first_gain);
+
+    let promotion_rank = matches!(target_square.rank(), Rank::First | Rank::Eighth);
 
     'exchange: loop {
         for attacker_role in [
@@ -58,7 +74,15 @@ pub fn static_exchange_evaluation(position: &Chess, capture: Move) -> Eval {
                 });
 
             if let Some(attacker_square) = our_attackers.first() {
-                gains.push(role_value(target_role));
+                let mut gain = role_value(target_role);
+                let mut piece_on_target = attacker_role;
+
+                if attacker_role == Role::Pawn && promotion_rank {
+                    gain += role_value(Role::Queen) - role_value(Role::Pawn);
+                    piece_on_target = Role::Queen;
+                }
+
+                gains.push(gain);
 
                 if target_role == Role::King {
                     break;
@@ -67,7 +91,7 @@ pub fn static_exchange_evaluation(position: &Chess, capture: Move) -> Eval {
                 blockers ^= Bitboard::from_square(attacker_square);
                 attackers ^= Bitboard::from_square(attacker_square);
 
-                target_role = attacker_role;
+                target_role = piece_on_target;
 
                 if matches!(attacker_role, Role::Rook | Role::Queen) {
                     attackers |= rook_attacks(target_square, blockers)

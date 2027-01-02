@@ -261,26 +261,20 @@ fn negamax(
         return tt_value;
     }
 
-    let static_eval = tt_value
-        .filter(|tt_value| *tt_value < (EVAL_INFINITY - 256) && *tt_value > (256 - EVAL_INFINITY))
-        .unwrap_or_else(|| evaluate(refs.position));
-
     let our_sliding_pieces = refs.position.board().by_color(refs.position.turn())
         & (refs.position.board().by_role(Role::Knight)
             | refs.position.board().by_role(Role::Bishop)
             | refs.position.board().by_role(Role::Rook)
             | refs.position.board().by_role(Role::Queen));
 
-    let do_nmp = depth >= 3
+    let do_nmp = node_type == NodeType::Other
+        && depth >= 3
         && !in_check
-        && static_eval >= beta
+        && !refs.search_state.after_null_move
         && our_sliding_pieces.any()
-        && !refs.search_state.after_null_move;
+        && evaluate(refs.position) >= beta;
 
-    if node_type == NodeType::Other
-        && do_nmp
-        && let Ok(null_move_position) = refs.position.clone().swap_turn()
-    {
+    if do_nmp && let Ok(null_move_position) = refs.position.clone().swap_turn() {
         let old_pos = core::mem::replace(refs.position, null_move_position);
 
         refs.search_state.ply += 1;
@@ -527,7 +521,7 @@ fn order_moves(refs: &mut SearchRefs, moves: &mut [Move], tt_move: Option<Move>)
             MoveScore::QueenPromotion
         } else if mv.promotion().is_some() {
             MoveScore::UnderPromotion
-        } else if mv.is_capture() && !mv.is_en_passant() {
+        } else if mv.is_capture() {
             let see_eval = static_exchange_evaluation(refs.position, *mv);
 
             if see_eval >= 0 {
