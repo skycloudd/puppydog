@@ -315,6 +315,8 @@ fn negamax(
         }
     }
 
+    refs.search_state.after_null_move = false;
+
     let mut moves = refs.position.legal_moves();
 
     order_moves(refs, &mut moves, tt_move);
@@ -663,7 +665,7 @@ impl History {
             .step_by(2)
             .filter(|p| p.hash == hash)
             .count()
-            >= 2
+            >= 3
     }
 }
 
